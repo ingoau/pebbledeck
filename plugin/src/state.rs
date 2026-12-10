@@ -228,7 +228,11 @@ impl App {
                 },
             }));
             self.od.send(json!({ "event": "rerenderImages", "payload": device_id }));
-        } else {
+        }
+        // OpenDeck's re-render repeats images we already have, which
+        // set_image skips as unchanged, so a known device's watch needs them
+        // sent from here.
+        if !new_device {
             for (key, image) in device.images.iter().enumerate() {
                 let _ = session.tx.send(tile_message(key, &tile_for(image.as_deref(), caps)));
             }
@@ -499,6 +503,24 @@ mod tests {
         assert!(!app.key("pb-abc", s2, 9, true));
         assert!(app.dial("pb-abc", s2, false));
         assert_eq!(drain(&mut od)[0]["event"], "encoderUp");
+    }
+
+    #[test]
+    fn a_renamed_watch_registers_again_and_still_gets_its_images() {
+        let (app, mut od) = app();
+        let (tx1, _phone1) = mpsc::unbounded_channel();
+        app.attach("pb-abc", "Pebble Time", "p".into(), CAPS, tx1);
+        app.set_image("pb-abc", Some("Keypad"), Some(2), Some(&red_png()));
+        drain(&mut od);
+
+        let (tx2, mut phone2) = mpsc::unbounded_channel();
+        app.attach("pb-abc", "Pebble 2", "p".into(), CAPS, tx2);
+        let events = drain(&mut od);
+        assert_eq!(events[0]["event"], "registerDevice");
+        assert_eq!(events[0]["payload"]["name"], "Pebble 2");
+        let msgs = drain_phone(&mut phone2);
+        assert_eq!(msgs.len(), 1 + KEY_COUNT);
+        assert!(msgs[3]["img"].is_string());
     }
 
     #[test]
