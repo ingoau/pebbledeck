@@ -17,6 +17,7 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 use crate::convert::{Caps, Format, MAX_SIDE};
+use crate::limits::{Counted, Limits};
 use crate::state::{App, KEEP_DEVICE_FOR, NAMESPACE, Out};
 
 /// The phone must say hello (with the token) this soon after connecting.
@@ -30,6 +31,10 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(35);
 /// Largest message a phone may send (they're all small JSON).
 const MAX_MESSAGE: usize = 8 * 1024;
 const RETRY_BIND: Duration = Duration::from_secs(10);
+/// A connection must send each request's headers this soon.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// Log wrong tokens at most this often, so guessing can't fill the log.
+const WRONG_TOKEN_LOG_EVERY: Duration = Duration::from_secs(10);
 
 pub fn router(app: Arc<App>) -> axum::Router {
     axum::Router::new()
@@ -41,80 +46,113 @@ pub fn router(app: Arc<App>) -> axum::Router {
         .with_state(app)
 }
 
-/// Listen on the configured port (IPv6 and IPv4), moving when it changes.
+/// Listen on the configured port (IPv4 and IPv6), moving when it changes.
+/// The old port stays open until the new one is bound.
 pub async fn run(app: Arc<App>) {
     let mut settings = app.subscribe_settings();
+    let limits = Limits::default();
+    let mut current: Option<(u16, Vec<tokio::task::JoinHandle<()>>)> = None;
     loop {
         let port = settings.borrow_and_update().port;
-        let tasks = match bind(port).await {
-            Ok(listeners) => {
-                app.set_listen_error(None);
-                crate::log!("listening on port {port}");
-                listeners
-                    .into_iter()
-                    .map(|listener| {
-                        let service = router(app.clone()).into_make_service_with_connect_info::<SocketAddr>();
-                        tokio::spawn(async move {
-                            if let Err(e) = axum::serve(listener, service).await {
-                                crate::log!("server stopped: {e}");
-                            }
-                        })
-                    })
-                    .collect::<Vec<_>>()
-            }
-            Err(e) => {
-                let msg = format!("Can't listen on port {port}: {e}");
-                crate::log!("{msg}");
-                app.set_listen_error(Some(msg));
-                vec![]
-            }
-        };
-        // Wait for a new port, or retry a failed bind now and then.
-        let changed = async {
-            loop {
-                if settings.changed().await.is_err() {
-                    return false;
+        if current.as_ref().map(|(p, _)| *p) != Some(port) {
+            match bind(port) {
+                Ok(listeners) => {
+                    if let Some((_, tasks)) = current.take() {
+                        tasks.iter().for_each(|t| t.abort());
+                    }
+                    app.set_listen_error(None);
+                    crate::log!("listening on port {port}");
+                    let tasks = listeners
+                        .into_iter()
+                        .map(|l| tokio::spawn(serve(l, app.clone(), limits.clone())))
+                        .collect();
+                    current = Some((port, tasks));
                 }
-                if settings.borrow_and_update().port != port {
-                    return true;
+                Err(e) => {
+                    let msg = match &current {
+                        Some((old, _)) => format!("Can't listen on port {port} ({e}); still using {old}"),
+                        None => format!("Can't listen on port {port}: {e}"),
+                    };
+                    crate::log!("{msg}");
+                    app.set_listen_error(Some(msg));
                 }
             }
-        };
-        let keep_going = if tasks.is_empty() {
-            tokio::select! {
-                c = changed => c,
-                _ = tokio::time::sleep(RETRY_BIND) => true,
-            }
-        } else {
-            changed.await
-        };
-        for task in tasks {
-            task.abort();
         }
+        // Wait for a new port, or retry a failed bind now and then.
+        let bound = current.as_ref().is_some_and(|(p, _)| *p == port);
+        let keep_going = tokio::select! {
+            r = settings.changed() => r.is_ok(),
+            _ = tokio::time::sleep(RETRY_BIND), if !bound => true,
+        };
         if !keep_going {
             return;
         }
     }
 }
 
-async fn bind(port: u16) -> std::io::Result<Vec<TcpListener>> {
-    let mut listeners = vec![];
-    let v6 = TcpListener::bind((Ipv6Addr::UNSPECIFIED, port)).await;
-    let v6_error = match v6 {
-        Ok(l) => {
-            listeners.push(l);
-            None
-        }
-        Err(e) => Some(e),
-    };
-    // Where [::] is dual-stack (Linux, macOS) this fails harmlessly; on
-    // Windows, or without IPv6, it's what makes IPv4 work.
-    match TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await {
+/// Check a port can be listened on, without keeping it.
+pub fn can_bind(port: u16) -> std::io::Result<()> {
+    bind(port).map(drop)
+}
+
+fn listen(addr: SocketAddr) -> std::io::Result<TcpListener> {
+    use socket2::{Domain, Socket, Type};
+    let socket = Socket::new(Domain::for_address(addr), Type::STREAM, None)?;
+    if addr.is_ipv6() {
+        // Separate IPv4 and IPv6 sockets everywhere, so a clash on either
+        // shows up as an error instead of half the phones reaching another
+        // program.
+        socket.set_only_v6(true)?;
+    }
+    #[cfg(unix)]
+    socket.set_reuse_address(true)?;
+    socket.set_nonblocking(true)?;
+    socket.bind(&addr.into())?;
+    socket.listen(128)?;
+    TcpListener::from_std(socket.into())
+}
+
+/// IPv4 must work; IPv6 is a bonus where the computer has it.
+fn bind(port: u16) -> std::io::Result<Vec<TcpListener>> {
+    let mut listeners = vec![listen((Ipv4Addr::UNSPECIFIED, port).into())?];
+    match listen((Ipv6Addr::UNSPECIFIED, port).into()) {
         Ok(l) => listeners.push(l),
-        Err(e) if listeners.is_empty() => return Err(v6_error.unwrap_or(e)),
-        Err(_) => {}
+        Err(e) => crate::log!("not listening on IPv6 port {port}: {e}"),
     }
     Ok(listeners)
+}
+
+/// Accept connections, within the limits, and give up on ones that don't
+/// send a request in time.
+async fn serve(listener: TcpListener, app: Arc<App>, limits: Limits) {
+    use hyper_util::rt::{TokioIo, TokioTimer};
+    let router = router(app);
+    loop {
+        let (stream, peer) = match listener.accept().await {
+            Ok(c) => c,
+            Err(e) => {
+                // Usually out of file handles: wait for some to close.
+                crate::log!("accept failed: {e}");
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                continue;
+            }
+        };
+        let Some(permit) = limits.acquire(peer.ip()) else {
+            continue; // Dropping the stream closes it.
+        };
+        let service = hyper_util::service::TowerToHyperService::new(
+            router.clone().layer(axum::Extension(ConnectInfo(peer))),
+        );
+        tokio::spawn(async move {
+            let io = TokioIo::new(Counted { inner: stream, _permit: permit });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(REQUEST_TIMEOUT)
+                .serve_connection(io, service)
+                .with_upgrades()
+                .await;
+        });
+    }
 }
 
 /// True for requests from this computer addressed to it by a loopback name.
@@ -149,7 +187,16 @@ async fn page(State(app): State<Arc<App>>, ConnectInfo(peer): ConnectInfo<Socket
     if !is_local(&peer, &headers, app.settings().port) {
         return forbidden();
     }
-    ([(header::CACHE_CONTROL, "no-store")], Html(crate::page::PAGE.as_str())).into_response()
+    (
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            // No framing by other sites (clickjacking the buttons).
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (header::CONTENT_SECURITY_POLICY, "frame-ancestors 'none'"),
+        ],
+        Html(crate::page::PAGE.as_str()),
+    )
+        .into_response()
 }
 
 /// This computer's network addresses a phone could use, best first.
@@ -214,7 +261,14 @@ async fn set_port(
     let port = serde_json::from_str::<Value>(&body).ok().and_then(|v| v["port"].as_u64());
     match port {
         Some(p) if (1024..=65535).contains(&p) => {
-            app.set_port(p as u16);
+            let p = p as u16;
+            // Only move to a port we can use, or this page would be lost.
+            if p != app.settings().port
+                && let Err(e) = can_bind(p)
+            {
+                return (StatusCode::CONFLICT, format!("Can't use port {p}: {e}")).into_response();
+            }
+            app.set_port(p);
             Json(json!({ "port": p })).into_response()
         }
         _ => (StatusCode::BAD_REQUEST, "Port must be a number from 1024 to 65535").into_response(),
@@ -265,6 +319,24 @@ async fn next_text(stream: &mut futures_util::stream::SplitStream<WebSocket>) ->
     }
 }
 
+fn log_wrong_token(peer_ip: &str) {
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static LAST: Mutex<Option<(Instant, u64)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    match *last {
+        Some((at, ref mut quiet)) if at.elapsed() < WRONG_TOKEN_LOG_EVERY => *quiet += 1,
+        Some((_, quiet)) if quiet > 0 => {
+            crate::log!("{peer_ip}: wrong pairing token (and {quiet} more recently)");
+            *last = Some((Instant::now(), 0));
+        }
+        _ => {
+            crate::log!("{peer_ip}: wrong pairing token");
+            *last = Some((Instant::now(), 0));
+        }
+    }
+}
+
 async fn session(app: Arc<App>, socket: WebSocket, peer: SocketAddr) {
     let peer_ip = peer.ip().to_canonical().to_string();
     let (mut sink, mut stream) = socket.split();
@@ -277,8 +349,9 @@ async fn session(app: Arc<App>, socket: WebSocket, peer: SocketAddr) {
             return;
         }
     };
-    if !crate::token::matches(&app.settings().token, hello["token"].as_str().unwrap_or("")) {
-        crate::log!("{peer_ip}: wrong pairing token");
+    let token = hello["token"].as_str().unwrap_or("");
+    if !crate::token::matches(&app.settings().token, token) {
+        log_wrong_token(&peer_ip);
         tokio::time::sleep(WRONG_TOKEN_DELAY).await;
         let msg = json!({ "t": "error", "code": "token", "msg": "Wrong pairing token" });
         let _ = sink.send(Message::text(msg.to_string())).await;
@@ -300,7 +373,12 @@ async fn session(app: Arc<App>, socket: WebSocket, peer: SocketAddr) {
     let name = device_name(hello["name"].as_str());
 
     let (tx, mut rx) = mpsc::unbounded_channel::<Out>();
-    let session_id = app.attach(&device_id, &name, peer_ip.clone(), caps(&hello), tx.clone());
+    let Some(session_id) = app.attach(&device_id, &name, token, peer_ip.clone(), caps(&hello), tx.clone()) else {
+        // The token changed while this phone was connecting.
+        let msg = json!({ "t": "error", "code": "token", "msg": "The pairing token changed" });
+        let _ = sink.send(Message::text(msg.to_string())).await;
+        return;
+    };
     crate::log!("{device_id}: connected from {peer_ip} ({name})");
 
     let mut writer = tokio::spawn(async move {

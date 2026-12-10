@@ -50,9 +50,25 @@ pub fn decode_data_url(url: &str) -> Option<RgbImage> {
         return None;
     }
     let bytes = base64::engine::general_purpose::STANDARD.decode(data.trim()).ok()?;
-    let img = image::load_from_memory(&bytes).ok()?;
-    Some(img.to_rgb8())
+    // OpenDeck's images are 144x144; anything far bigger is refused rather
+    // than decoded. A decoder panic on a broken file just skips the image.
+    std::panic::catch_unwind(|| {
+        let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes[..])).with_guessed_format().ok()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(MAX_DECODE_SIDE);
+        limits.max_image_height = Some(MAX_DECODE_SIDE);
+        limits.max_alloc = Some(MAX_DECODE_BYTES);
+        reader.limits(limits);
+        Some(reader.decode().ok()?.to_rgb8())
+    })
+    .ok()
+    .flatten()
 }
+
+/// Largest image width or height we decode.
+const MAX_DECODE_SIDE: u32 = 1024;
+/// Most memory the decoder may use for one image.
+const MAX_DECODE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Scale to a `side` x `side` square, keeping the aspect ratio (black bars).
 fn fit_square(img: &RgbImage, side: u32) -> RgbImage {
@@ -190,6 +206,8 @@ mod tests {
         assert!(decode_data_url("data:image/svg+xml;base64,PHN2Zz4=").is_none());
         assert!(decode_data_url("http://example.com/x.png").is_none());
         assert!(decode_data_url("data:image/png;base64,!!!").is_none());
+        let huge = RgbImage::new(MAX_DECODE_SIDE + 1, 4);
+        assert!(decode_data_url(&data_url(&huge, image::ImageFormat::Png, "image/png")).is_none());
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! its key presses and sends it the key images.
 
 mod convert;
+mod limits;
 mod opendeck;
 mod page;
 mod server;
@@ -57,24 +58,27 @@ async fn main() {
     let deadline = tokio::time::Instant::now() + SETTINGS_TIMEOUT;
     let stored = loop {
         match tokio::time::timeout_at(deadline, events.recv()).await {
-            Ok(Some(ev)) if ev["event"] == "didReceiveGlobalSettings" => break ev["payload"]["settings"].clone(),
+            Ok(Some(ev)) if ev["event"] == "didReceiveGlobalSettings" => break Some(ev["payload"]["settings"].clone()),
             Ok(Some(ev)) => early.push(ev),
             Ok(None) => {
                 log!("OpenDeck closed the connection");
                 return;
             }
             Err(_) => {
-                log!("OpenDeck didn't send the saved settings; using defaults");
-                break Value::Null;
+                // Carry on with defaults, but don't save them over the real
+                // settings: those are adopted if they turn up later.
+                log!("OpenDeck didn't send the saved settings yet; using defaults for now");
+                break None;
             }
         }
     };
-    let (settings, changed) = settings::Settings::from_stored(&stored);
-    if changed {
+    let loaded = stored.is_some();
+    let (settings, changed) = settings::Settings::from_stored(&stored.unwrap_or(Value::Null));
+    if loaded && changed {
         od.send(json!({ "event": "setGlobalSettings", "context": args.uuid, "payload": settings }));
     }
 
-    let app = state::App::new(od, args.uuid.clone(), settings);
+    let app = state::App::new(od, args.uuid.clone(), settings, loaded);
     tokio::spawn(server::run(app.clone()));
     for ev in early {
         app.on_opendeck_event(&ev);

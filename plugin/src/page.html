@@ -91,6 +91,7 @@
       <input id="port-input" type="number" min="1024" max="65535" required>
       <button type="submit">Save</button>
     </form>
+    <div class="error" id="port-error"></div>
     <div class="error" id="error"></div>
   </section>
 
@@ -187,10 +188,8 @@ $("port-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const port = Number($("port-input").value);
   const r = await post("/api/port", { port });
-  if (!r.ok) {
-    $("error").textContent = await r.text();
-    return;
-  }
+  $("port-error").textContent = r.ok ? "" : await r.text();
+  if (!r.ok) return;
   if (port !== location.port * 1) {
     // The page moves with the server.
     setTimeout(() => (location.href = "http://127.0.0.1:" + port + "/"), 800);

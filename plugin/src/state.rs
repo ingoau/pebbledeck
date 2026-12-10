@@ -7,7 +7,8 @@
 //! brief network drop doesn't make it vanish from OpenDeck.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 use serde::Serialize;
@@ -55,6 +56,10 @@ struct Session {
     caps: Option<Caps>,
     peer: String,
     since: SystemTime,
+    /// Keys and dial OpenDeck thinks this phone is holding down, released
+    /// for it if the connection ends mid-press.
+    held: [bool; KEY_COUNT],
+    dial_held: bool,
 }
 
 struct Device {
@@ -78,6 +83,9 @@ pub struct App {
     pub od: OpenDeck,
     pub uuid: String,
     settings: watch::Sender<Settings>,
+    /// False while running on defaults because OpenDeck hadn't sent the
+    /// saved settings in time; they're adopted when they arrive.
+    settings_loaded: AtomicBool,
     listen_error: Mutex<Option<String>>,
     inner: Mutex<Inner>,
 }
@@ -115,16 +123,33 @@ fn tile_for(image: Option<&str>, caps: Option<Caps>) -> Tile {
     }
 }
 
+/// Lock, carrying on if another thread panicked while holding the lock: the
+/// state stays usable and a bad image can't take the whole plugin down.
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn since(t: SystemTime) -> u64 {
     SystemTime::now().duration_since(t).unwrap_or_default().as_secs()
 }
 
+/// The device's session if it is `session_id` and still allowed to press.
+fn current_session<'a>(inner: &'a mut Inner, device_id: &str, session_id: u64) -> Option<&'a mut Session> {
+    inner
+        .devices
+        .get_mut(device_id)?
+        .session
+        .as_mut()
+        .filter(|s| s.id == session_id && !s.revoked)
+}
+
 impl App {
-    pub fn new(od: OpenDeck, uuid: String, settings: Settings) -> Arc<App> {
+    pub fn new(od: OpenDeck, uuid: String, settings: Settings, loaded: bool) -> Arc<App> {
         Arc::new(App {
             od,
             uuid,
             settings: watch::Sender::new(settings),
+            settings_loaded: AtomicBool::new(loaded),
             listen_error: Mutex::new(None),
             inner: Mutex::new(Inner::default()),
         })
@@ -147,22 +172,57 @@ impl App {
         self.settings.send_replace(settings);
     }
 
+    /// Settings OpenDeck sent after we had given up waiting and started on
+    /// defaults (which were not saved, so nothing real was overwritten).
+    pub fn adopt_late_settings(&self, stored: &Value) {
+        if self.settings_loaded.swap(true, Ordering::SeqCst) {
+            return; // Just OpenDeck echoing what we saved.
+        }
+        crate::log!("got the saved settings from OpenDeck");
+        let (settings, changed) = Settings::from_stored(stored);
+        if changed {
+            self.save_settings(settings.clone());
+        }
+        // Anyone who connected with the temporary token has to go.
+        let mut inner = lock(&self.inner);
+        self.settings.send_replace(settings);
+        self.revoke_all(&mut inner, "The pairing token changed");
+    }
+
+    fn revoke_all(&self, inner: &mut Inner, msg: &str) {
+        for (id, device) in inner.devices.iter_mut() {
+            if let Some(session) = device.session.as_mut() {
+                session.revoked = true;
+                self.release_held(id, session);
+                let _ = session.tx.send(Out::close(json!({ "t": "error", "code": "token", "msg": msg })));
+            }
+        }
+    }
+
     /// Make a new token. Phones using the old one are disconnected.
     pub fn regenerate_token(&self) -> String {
+        // Holding the lock across the change means no phone can attach with
+        // the old token after the sessions are revoked.
+        let mut inner = lock(&self.inner);
         let mut s = self.settings();
         s.token = crate::token::generate();
         let token = s.token.clone();
+        self.settings_loaded.store(true, Ordering::SeqCst);
         self.save_settings(s);
-        let mut inner = self.inner.lock().unwrap();
-        for device in inner.devices.values_mut() {
-            if let Some(session) = device.session.as_mut() {
-                session.revoked = true;
-                let _ = session.tx.send(Out::close(
-                    json!({ "t": "error", "code": "token", "msg": "The pairing token changed" }),
-                ));
+        self.revoke_all(&mut inner, "The pairing token changed");
+        token
+    }
+
+    /// Release whatever the session still has pressed in OpenDeck.
+    fn release_held(&self, device_id: &str, session: &mut Session) {
+        for (key, held) in session.held.iter_mut().enumerate() {
+            if std::mem::take(held) {
+                self.od.send(json!({ "event": "keyUp", "payload": { "device": device_id, "position": key } }));
             }
         }
-        token
+        if std::mem::take(&mut session.dial_held) {
+            self.od.send(json!({ "event": "encoderUp", "payload": { "device": device_id, "position": 0 } }));
+        }
     }
 
     pub fn set_port(&self, port: u16) {
@@ -174,28 +234,42 @@ impl App {
     }
 
     pub fn set_listen_error(&self, error: Option<String>) {
-        *self.listen_error.lock().unwrap() = error;
+        *lock(&self.listen_error) = error;
     }
 
     pub fn listen_error(&self) -> Option<String> {
-        self.listen_error.lock().unwrap().clone()
+        lock(&self.listen_error).clone()
     }
 
     /// A phone has authenticated. Registers the device with OpenDeck if it
     /// isn't already, replaces any older connection for the same watch and
-    /// sends the current key images. Returns the session ID.
+    /// sends the current key images. Returns the session ID, or None if the
+    /// token is no longer the current one.
     pub fn attach(
         &self,
         device_id: &str,
         name: &str,
+        token: &str,
         peer: String,
         caps: Option<Caps>,
         tx: mpsc::UnboundedSender<Out>,
-    ) -> u64 {
-        let mut inner = self.inner.lock().unwrap();
+    ) -> Option<u64> {
+        let mut inner = lock(&self.inner);
+        if !crate::token::matches(&self.settings().token, token) {
+            return None;
+        }
         inner.next_session += 1;
         let session_id = inner.next_session;
-        let session = Session { id: session_id, tx, revoked: false, caps, peer, since: SystemTime::now() };
+        let session = Session {
+            id: session_id,
+            tx,
+            revoked: false,
+            caps,
+            peer,
+            since: SystemTime::now(),
+            held: [false; KEY_COUNT],
+            dial_held: false,
+        };
 
         let new_device = !inner.devices.contains_key(device_id);
         let device = inner.devices.entry(device_id.to_owned()).or_insert_with(|| Device {
@@ -207,8 +281,9 @@ impl App {
         });
         device.generation += 1;
         device.last_seen = SystemTime::now();
-        if let Some(old) = device.session.take() {
+        if let Some(mut old) = device.session.take() {
             crate::log!("{device_id}: replacing connection from {}", old.peer);
+            self.release_held(device_id, &mut old);
             let _ = old.tx.send(Out::close(json!({ "t": "bye", "msg": "Connected from somewhere else" })));
         }
         let _ = session.tx.send(Out::msg(json!({ "t": "welcome", "v": 1, "device": device_id })));
@@ -238,19 +313,21 @@ impl App {
             }
         }
         device.session = Some(session);
-        session_id
+        Some(session_id)
     }
 
     /// A phone has disconnected. Returns the generation to pass to
     /// `deregister_if_idle` after `KEEP_DEVICE_FOR`, if this was the device's
     /// current connection.
     pub fn detach(&self, device_id: &str, session_id: u64) -> Option<u64> {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = lock(&self.inner);
         let device = inner.devices.get_mut(device_id)?;
         if device.session.as_ref().map(|s| s.id) != Some(session_id) {
             return None;
         }
-        device.session = None;
+        if let Some(mut session) = device.session.take() {
+            self.release_held(device_id, &mut session);
+        }
         device.generation += 1;
         device.last_seen = SystemTime::now();
         Some(device.generation)
@@ -258,7 +335,7 @@ impl App {
 
     /// Remove the device from OpenDeck unless a phone has come back since.
     pub fn deregister_if_idle(&self, device_id: &str, generation: u64) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = lock(&self.inner);
         let idle = inner
             .devices
             .get(device_id)
@@ -272,7 +349,7 @@ impl App {
 
     /// The watch reported (new) image capabilities: resend every key.
     pub fn set_caps(&self, device_id: &str, session_id: u64, caps: Option<Caps>) {
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = lock(&self.inner);
         let Some(device) = inner.devices.get_mut(device_id) else { return };
         let Some(session) = device.session.as_mut().filter(|s| s.id == session_id) else { return };
         if session.caps == caps {
@@ -289,7 +366,7 @@ impl App {
         if controller.is_some_and(|c| c != "Keypad") {
             return; // The dial has no screen on the watch.
         }
-        let mut inner = self.inner.lock().unwrap();
+        let mut inner = lock(&self.inner);
         let Some(device) = inner.devices.get_mut(device_id) else { return };
         let keys: Vec<usize> = match position {
             Some(p) if p < KEY_COUNT => vec![p],
@@ -311,20 +388,14 @@ impl App {
         }
     }
 
-    fn is_current(&self, device_id: &str, session_id: u64) -> bool {
-        let inner = self.inner.lock().unwrap();
-        inner
-            .devices
-            .get(device_id)
-            .and_then(|d| d.session.as_ref())
-            .is_some_and(|s| s.id == session_id && !s.revoked)
-    }
-
     /// Press or release key `key`. False if the press didn't reach OpenDeck.
     pub fn key(&self, device_id: &str, session_id: u64, key: usize, down: bool) -> bool {
-        if key >= KEY_COUNT || !self.is_current(device_id, session_id) {
+        if key >= KEY_COUNT {
             return false;
         }
+        let mut inner = lock(&self.inner);
+        let Some(session) = current_session(&mut inner, device_id, session_id) else { return false };
+        session.held[key] = down;
         self.od.send(json!({
             "event": if down { "keyDown" } else { "keyUp" },
             "payload": { "device": device_id, "position": key },
@@ -333,9 +404,9 @@ impl App {
 
     /// Press or release the dial (the watch's Back button).
     pub fn dial(&self, device_id: &str, session_id: u64, down: bool) -> bool {
-        if !self.is_current(device_id, session_id) {
-            return false;
-        }
+        let mut inner = lock(&self.inner);
+        let Some(session) = current_session(&mut inner, device_id, session_id) else { return false };
+        session.dial_held = down;
         self.od.send(json!({
             "event": if down { "encoderDown" } else { "encoderUp" },
             "payload": { "device": device_id, "position": 0 },
@@ -343,7 +414,7 @@ impl App {
     }
 
     pub fn devices(&self) -> Vec<DeviceInfo> {
-        let inner = self.inner.lock().unwrap();
+        let inner = lock(&self.inner);
         let mut list: Vec<DeviceInfo> = inner
             .devices
             .iter()
@@ -372,6 +443,7 @@ impl App {
                     event["image"].as_str(),
                 );
             }
+            "didReceiveGlobalSettings" => self.adopt_late_settings(&event["payload"]["settings"]),
             "showSettingsInterface" => {
                 let url = format!("http://127.0.0.1:{}/", self.settings().port);
                 self.od.send(json!({ "event": "openUrl", "payload": { "url": url } }));
@@ -390,7 +462,14 @@ mod tests {
     fn app() -> (Arc<App>, mpsc::UnboundedReceiver<String>) {
         let (od, rx) = OpenDeck::for_test();
         let settings = Settings { token: "AAAA-BBBB-CCCC-DDDD".into(), port: 16630 };
-        (App::new(od, "io.github.ingoau.pebbledeck".into(), settings), rx)
+        (App::new(od, "io.github.ingoau.pebbledeck".into(), settings, true), rx)
+    }
+
+    const TOKEN: &str = "AAAA-BBBB-CCCC-DDDD";
+
+    /// Attach with the right token.
+    fn attach(app: &App, id: &str, name: &str, caps: Option<Caps>, tx: mpsc::UnboundedSender<Out>) -> u64 {
+        app.attach(id, name, TOKEN, "p".into(), caps, tx).unwrap()
     }
 
     fn drain(rx: &mut mpsc::UnboundedReceiver<String>) -> Vec<Value> {
@@ -433,7 +512,7 @@ mod tests {
     fn first_connection_registers_the_device() {
         let (app, mut od) = app();
         let (tx, mut phone) = mpsc::unbounded_channel();
-        app.attach("pb-abc", "PebbleDeck", "1.2.3.4".into(), CAPS, tx);
+        attach(&app, "pb-abc", "PebbleDeck", CAPS, tx);
         let events = drain(&mut od);
         assert_eq!(events[0]["event"], "registerDevice");
         assert_eq!(events[0]["payload"]["id"], "pb-abc");
@@ -448,7 +527,7 @@ mod tests {
     fn images_are_converted_and_sent_to_the_phone() {
         let (app, mut od) = app();
         let (tx, mut phone) = mpsc::unbounded_channel();
-        app.attach("pb-abc", "PebbleDeck", "p".into(), CAPS, tx);
+        attach(&app, "pb-abc", "PebbleDeck", CAPS, tx);
         drain_phone(&mut phone);
         drain(&mut od);
         app.on_opendeck_event(&json!({
@@ -481,13 +560,13 @@ mod tests {
     fn reconnecting_gets_cached_images_and_replaces_the_old_session() {
         let (app, mut od) = app();
         let (tx1, mut phone1) = mpsc::unbounded_channel();
-        let s1 = app.attach("pb-abc", "PebbleDeck", "p".into(), CAPS, tx1);
+        let s1 = attach(&app, "pb-abc", "PebbleDeck", CAPS, tx1);
         app.set_image("pb-abc", Some("Keypad"), Some(2), Some(&red_png()));
         drain(&mut od);
         drain_phone(&mut phone1);
 
         let (tx2, mut phone2) = mpsc::unbounded_channel();
-        let s2 = app.attach("pb-abc", "PebbleDeck", "q".into(), CAPS, tx2);
+        let s2 = attach(&app, "pb-abc", "PebbleDeck", CAPS, tx2);
         assert_eq!(drain_phone(&mut phone1)[0], json!({ "t": "bye", "msg": "Connected from somewhere else", "closed": true }));
         assert!(drain(&mut od).is_empty(), "no re-registration");
         let msgs = drain_phone(&mut phone2);
@@ -509,12 +588,12 @@ mod tests {
     fn a_renamed_watch_registers_again_and_still_gets_its_images() {
         let (app, mut od) = app();
         let (tx1, _phone1) = mpsc::unbounded_channel();
-        app.attach("pb-abc", "Pebble Time", "p".into(), CAPS, tx1);
+        attach(&app, "pb-abc", "Pebble Time", CAPS, tx1);
         app.set_image("pb-abc", Some("Keypad"), Some(2), Some(&red_png()));
         drain(&mut od);
 
         let (tx2, mut phone2) = mpsc::unbounded_channel();
-        app.attach("pb-abc", "Pebble 2", "p".into(), CAPS, tx2);
+        attach(&app, "pb-abc", "Pebble 2", CAPS, tx2);
         let events = drain(&mut od);
         assert_eq!(events[0]["event"], "registerDevice");
         assert_eq!(events[0]["payload"]["name"], "Pebble 2");
@@ -524,12 +603,75 @@ mod tests {
     }
 
     #[test]
+    fn keys_held_when_a_connection_ends_are_released() {
+        let (app, mut od) = app();
+        let (tx, _phone) = mpsc::unbounded_channel();
+        let s1 = attach(&app, "pb-abc", "PebbleDeck", CAPS, tx.clone());
+        assert!(app.key("pb-abc", s1, 4, true));
+        assert!(app.key("pb-abc", s1, 5, true));
+        assert!(app.key("pb-abc", s1, 5, false));
+        assert!(app.dial("pb-abc", s1, true));
+        drain(&mut od);
+
+        // Replaced by a new connection: the old one's presses are let go.
+        let s2 = attach(&app, "pb-abc", "PebbleDeck", CAPS, tx.clone());
+        let ev = drain(&mut od);
+        assert_eq!(ev, vec![
+            json!({ "event": "keyUp", "payload": { "device": "pb-abc", "position": 4 } }),
+            json!({ "event": "encoderUp", "payload": { "device": "pb-abc", "position": 0 } }),
+        ]);
+
+        // Dropped: same.
+        assert!(app.key("pb-abc", s2, 1, true));
+        drain(&mut od);
+        app.detach("pb-abc", s2);
+        assert_eq!(drain(&mut od), vec![json!({ "event": "keyUp", "payload": { "device": "pb-abc", "position": 1 } })]);
+
+        // Token changed: same, and the session can't press any more.
+        let s3 = attach(&app, "pb-abc", "PebbleDeck", CAPS, tx);
+        assert!(app.key("pb-abc", s3, 2, true));
+        drain(&mut od);
+        app.regenerate_token();
+        let ev = drain(&mut od);
+        assert_eq!(ev[0]["event"], "setGlobalSettings");
+        assert_eq!(ev[1], json!({ "event": "keyUp", "payload": { "device": "pb-abc", "position": 2 } }));
+        assert!(!app.key("pb-abc", s3, 2, false));
+    }
+
+    #[test]
+    fn attaching_needs_the_current_token() {
+        let (app, _od) = app();
+        let (tx, _phone) = mpsc::unbounded_channel();
+        assert!(app.attach("pb-abc", "PebbleDeck", "WRONG", "p".into(), CAPS, tx.clone()).is_none());
+        app.regenerate_token();
+        assert!(app.attach("pb-abc", "PebbleDeck", TOKEN, "p".into(), CAPS, tx).is_none());
+    }
+
+    #[test]
+    fn late_settings_replace_the_defaults_once() {
+        let (od, mut rx) = OpenDeck::for_test();
+        let defaults = Settings { token: "AAAA-AAAA-AAAA-AAAA".into(), port: 16630 };
+        let app = App::new(od, "uuid".into(), defaults, false);
+        let stored = json!({ "event": "didReceiveGlobalSettings",
+            "payload": { "settings": { "token": "BBBB-BBBB-BBBB-BBBB", "port": 20000 } } });
+        app.on_opendeck_event(&stored);
+        assert_eq!(app.settings(), Settings { token: "BBBB-BBBB-BBBB-BBBB".into(), port: 20000 });
+        assert!(drain(&mut rx).is_empty(), "valid stored settings aren't written back");
+
+        // Later echoes don't change anything.
+        let other = json!({ "event": "didReceiveGlobalSettings",
+            "payload": { "settings": { "token": "CCCC-CCCC-CCCC-CCCC", "port": 20001 } } });
+        app.on_opendeck_event(&other);
+        assert_eq!(app.settings().port, 20000);
+    }
+
+    #[test]
     fn devices_are_removed_only_if_nobody_came_back() {
         let (app, mut od) = app();
         let (tx, _phone) = mpsc::unbounded_channel();
-        let s1 = app.attach("pb-abc", "PebbleDeck", "p".into(), CAPS, tx.clone());
+        let s1 = attach(&app, "pb-abc", "PebbleDeck", CAPS, tx.clone());
         let gen1 = app.detach("pb-abc", s1).unwrap();
-        let s2 = app.attach("pb-abc", "PebbleDeck", "p".into(), CAPS, tx);
+        let s2 = attach(&app, "pb-abc", "PebbleDeck", CAPS, tx);
         app.deregister_if_idle("pb-abc", gen1);
         drain(&mut od);
         assert_eq!(app.devices().len(), 1);
@@ -544,7 +686,7 @@ mod tests {
     fn new_caps_resend_everything() {
         let (app, _od) = app();
         let (tx, mut phone) = mpsc::unbounded_channel();
-        let s = app.attach("pb-abc", "PebbleDeck", "p".into(), None, tx);
+        let s = attach(&app, "pb-abc", "PebbleDeck", None, tx);
         app.set_image("pb-abc", None, Some(0), Some(&red_png()));
         let msgs = drain_phone(&mut phone);
         // Without caps the key's average colour is sent (red with some white).
@@ -561,7 +703,7 @@ mod tests {
     fn new_token_disconnects_phones() {
         let (app, mut od) = app();
         let (tx, mut phone) = mpsc::unbounded_channel();
-        let s = app.attach("pb-abc", "PebbleDeck", "p".into(), CAPS, tx);
+        let s = attach(&app, "pb-abc", "PebbleDeck", CAPS, tx);
         drain_phone(&mut phone);
         drain(&mut od);
         let token = app.regenerate_token();
