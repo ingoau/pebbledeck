@@ -285,6 +285,13 @@ async fn session(app: Arc<App>, socket: WebSocket, peer: SocketAddr) {
         let _ = sink.close().await;
         return;
     }
+    if hello["probe"] == true {
+        // "Test connection" on the phone: check the token, touch nothing.
+        let msg = json!({ "t": "welcome", "v": 1, "probe": true, "version": env!("CARGO_PKG_VERSION") });
+        let _ = sink.send(Message::text(msg.to_string())).await;
+        let _ = sink.close().await;
+        return;
+    }
     let Some(device_id) = device_id(hello["id"].as_str().unwrap_or("")) else {
         let msg = json!({ "t": "error", "code": "hello", "msg": "Missing watch ID" });
         let _ = sink.send(Message::text(msg.to_string())).await;
