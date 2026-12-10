@@ -1,0 +1,20 @@
+# OpenDeck with the PebbleDeck plugin, for testing in a virtual display.
+#   tools/package-plugin.sh   (or build just the Linux binary, see README)
+#   docker compose up -d --build
+# Ports come from .env (PEBBLEDECK_PORT, OPENDECK_VNC_PORT) so several
+# checkouts can run side by side. The plugin's port is published on
+# 127.0.0.1 only; set PEBBLEDECK_BIND to reach it from other machines.
+services:
+  opendeck:
+    build: tools/opendeck
+    ports:
+      - "${PEBBLEDECK_BIND:-127.0.0.1}:${PEBBLEDECK_PORT:-16630}:16630"
+      - "127.0.0.1:${OPENDECK_VNC_PORT:-5900}:5900"
+    volumes:
+      - ./plugin/io.github.ingoau.pebbledeck.sdPlugin:/plugin:ro
+      - ./tools/opendeck/seed:/seed:ro
+    shm_size: 256m
+    mem_limit: 2g
+    labels:
+      owner: pebbledeck
+    restart: "no"

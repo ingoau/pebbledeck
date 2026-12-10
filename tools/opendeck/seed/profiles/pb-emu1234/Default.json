@@ -1,0 +1,347 @@
+{
+ "keys": [
+  {
+   "action": {
+    "name": "Run Command",
+    "uuid": "com.amansprojects.starterpack.runcommand",
+    "plugin": "com.amansprojects.starterpack.sdPlugin",
+    "controllers": [
+     "Keypad",
+     "Encoder"
+    ],
+    "states": [
+     {
+      "image": "actionDefaultImage"
+     }
+    ]
+   },
+   "context": "Keypad.0.0",
+   "states": [
+    {
+     "image": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNDQiIGhlaWdodD0iMTQ0IiB2aWV3Qm94PSIwIDAgMTQ0IDE0NCI+PGNpcmNsZSBjeD0iNzIiIGN5PSI1MiIgcj0iMjYiIGZpbGw9IiNmZmYiLz48L3N2Zz4=",
+     "background_colour": "#d32f2f",
+     "text": "Rec",
+     "show": true,
+     "colour": "#FFFFFF",
+     "size": 13,
+     "style": "Bold",
+     "alignment": "bottom"
+    }
+   ],
+   "current_state": 0,
+   "settings": {
+    "down": "touch /tmp/pebbledeck-k0"
+   },
+   "children": null
+  },
+  {
+   "action": {
+    "name": "Run Command",
+    "uuid": "com.amansprojects.starterpack.runcommand",
+    "plugin": "com.amansprojects.starterpack.sdPlugin",
+    "controllers": [
+     "Keypad",
+     "Encoder"
+    ],
+    "states": [
+     {
+      "image": "actionDefaultImage"
+     }
+    ]
+   },
+   "context": "Keypad.1.0",
+   "states": [
+    {
+     "image": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNDQiIGhlaWdodD0iMTQ0IiB2aWV3Qm94PSIwIDAgMTQ0IDE0NCI+PHJlY3QgeD0iNTgiIHk9IjE4IiB3aWR0aD0iMjgiIGhlaWdodD0iNDgiIHJ4PSIxNCIgZmlsbD0iI2ZmZiIvPjxwYXRoIGQ9Ik00NCA1MmEyOCAyOCAwIDAgMCA1NiAwTTcyIDgwdjgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSI5IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4=",
+     "background_colour": "#1565c0",
+     "text": "Mic",
+     "show": true,
+     "colour": "#FFFFFF",
+     "size": 13,
+     "style": "Bold",
+     "alignment": "bottom"
+    }
+   ],
+   "current_state": 0,
+   "settings": {
+    "down": "touch /tmp/pebbledeck-k1"
+   },
+   "children": null
+  },
+  {
+   "action": {
+    "name": "Run Command",
+    "uuid": "com.amansprojects.starterpack.runcommand",
+    "plugin": "com.amansprojects.starterpack.sdPlugin",
+    "controllers": [
+     "Keypad",
+     "Encoder"
+    ],
+    "states": [
+     {
+      "image": "actionDefaultImage"
+     }
+    ]
+   },
+   "context": "Keypad.2.0",
+   "states": [
+    {
+     "image": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNDQiIGhlaWdodD0iMTQ0IiB2aWV3Qm94PSIwIDAgMTQ0IDE0NCI+PHJlY3QgeD0iMjgiIHk9IjMwIiB3aWR0aD0iNjIiIGhlaWdodD0iNDQiIHJ4PSI4IiBmaWxsPSIjZmZmIi8+PHBhdGggZD0iTTk2IDUybDIyLTE0djI4eiIgZmlsbD0iI2ZmZiIvPjwvc3ZnPg==",
+     "background_colour": "#2e7d32",
+     "text": "Cam",
+     "show": true,
+     "colour": "#FFFFFF",
+     "size": 13,
+     "style": "Bold",
+     "alignment": "bottom"
+    }
+   ],
+   "current_state": 0,
+   "settings": {
+    "down": "touch /tmp/pebbledeck-k2"
+   },
+   "children": null
+  },
+  {
+   "action": {
+    "name": "Run Command",
+    "uuid": "com.amansprojects.starterpack.runcommand",
+    "plugin": "com.amansprojects.starterpack.sdPlugin",
+    "controllers": [
+     "Keypad",
+     "Encoder"
+    ],
+    "states": [
+     {
+      "image": "actionDefaultImage"
+     }
+    ]
+   },
+   "context": "Keypad.3.0",
+   "states": [
+    {
+     "image": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNDQiIGhlaWdodD0iMTQ0IiB2aWV3Qm94PSIwIDAgMTQ0IDE0NCI+PC9zdmc+",
+     "background_colour": "#6a1b9a",
+     "text": "Scene\nA",
+     "show": true,
+     "colour": "#FFFFFF",
+     "size": 16,
+     "style": "Bold",
+     "alignment": "middle"
+    }
+   ],
+   "current_state": 0,
+   "settings": {
+    "down": "touch /tmp/pebbledeck-k3"
+   },
+   "children": null
+  },
+  {
+   "action": {
+    "name": "Run Command",
+    "uuid": "com.amansprojects.starterpack.runcommand",
+    "plugin": "com.amansprojects.starterpack.sdPlugin",
+    "controllers": [
+     "Keypad",
+     "Encoder"
+    ],
+    "states": [
+     {
+      "image": "actionDefaultImage"
+     }
+    ]
+   },
+   "context": "Keypad.4.0",
+   "states": [
+    {
+     "image": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNDQiIGhlaWdodD0iMTQ0IiB2aWV3Qm94PSIwIDAgMTQ0IDE0NCI+PC9zdmc+",
+     "background_colour": "#ef6c00",
+     "text": "Scene\nB",
+     "show": true,
+     "colour": "#FFFFFF",
+     "size": 16,
+     "style": "Bold",
+     "alignment": "middle"
+    }
+   ],
+   "current_state": 0,
+   "settings": {
+    "down": "touch /tmp/pebbledeck-k4"
+   },
+   "children": null
+  },
+  {
+   "action": {
+    "name": "Run Command",
+    "uuid": "com.amansprojects.starterpack.runcommand",
+    "plugin": "com.amansprojects.starterpack.sdPlugin",
+    "controllers": [
+     "Keypad",
+     "Encoder"
+    ],
+    "states": [
+     {
+      "image": "actionDefaultImage"
+     }
+    ]
+   },
+   "context": "Keypad.5.0",
+   "states": [
+    {
+     "image": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNDQiIGhlaWdodD0iMTQ0IiB2aWV3Qm94PSIwIDAgMTQ0IDE0NCI+PGNpcmNsZSBjeD0iNzIiIGN5PSI1MiIgcj0iMzAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSI5IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48cGF0aCBkPSJNNzIgMzR2MThsMTIgMTAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSI5IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4=",
+     "background_colour": "#00838f",
+     "text": "BRB",
+     "show": true,
+     "colour": "#FFFFFF",
+     "size": 13,
+     "style": "Bold",
+     "alignment": "bottom"
+    }
+   ],
+   "current_state": 0,
+   "settings": {
+    "down": "touch /tmp/pebbledeck-k5"
+   },
+   "children": null
+  },
+  {
+   "action": {
+    "name": "Run Command",
+    "uuid": "com.amansprojects.starterpack.runcommand",
+    "plugin": "com.amansprojects.starterpack.sdPlugin",
+    "controllers": [
+     "Keypad",
+     "Encoder"
+    ],
+    "states": [
+     {
+      "image": "actionDefaultImage"
+     }
+    ]
+   },
+   "context": "Keypad.6.0",
+   "states": [
+    {
+     "image": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNDQiIGhlaWdodD0iMTQ0IiB2aWV3Qm94PSIwIDAgMTQ0IDE0NCI+PGNpcmNsZSBjeD0iNzIiIGN5PSI1MiIgcj0iMTUiIGZpbGw9IiNmZmYiLz48cGF0aCBkPSJNNzIgMTZ2OE03MiA4MHY4TTM2IDUyaDhNMTAwIDUyaDhNNDcgMjdsNiA2TTkxIDcxbDYgNk00NyA3N2w2LTZNOTEgMzNsNi02IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iOSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9zdmc+",
+     "background_colour": "#f9a825",
+     "text": "Lights",
+     "show": true,
+     "colour": "#FFFFFF",
+     "size": 13,
+     "style": "Bold",
+     "alignment": "bottom"
+    }
+   ],
+   "current_state": 0,
+   "settings": {
+    "down": "touch /tmp/pebbledeck-k6"
+   },
+   "children": null
+  },
+  {
+   "action": {
+    "name": "Run Command",
+    "uuid": "com.amansprojects.starterpack.runcommand",
+    "plugin": "com.amansprojects.starterpack.sdPlugin",
+    "controllers": [
+     "Keypad",
+     "Encoder"
+    ],
+    "states": [
+     {
+      "image": "actionDefaultImage"
+     }
+    ]
+   },
+   "context": "Keypad.7.0",
+   "states": [
+    {
+     "image": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNDQiIGhlaWdodD0iMTQ0IiB2aWV3Qm94PSIwIDAgMTQ0IDE0NCI+PHBhdGggZD0iTTYyIDIybDQwLTh2NTAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSI5Ii8+PHBhdGggZD0iTTY2IDIydjQ2IiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iOSIvPjxjaXJjbGUgY3g9IjU2IiBjeT0iNzAiIHI9IjEzIiBmaWxsPSIjZmZmIi8+PGNpcmNsZSBjeD0iOTIiIGN5PSI2NiIgcj0iMTMiIGZpbGw9IiNmZmYiLz48L3N2Zz4=",
+     "background_colour": "#ad1457",
+     "text": "Music",
+     "show": true,
+     "colour": "#FFFFFF",
+     "size": 13,
+     "style": "Bold",
+     "alignment": "bottom"
+    }
+   ],
+   "current_state": 0,
+   "settings": {
+    "down": "touch /tmp/pebbledeck-k7"
+   },
+   "children": null
+  },
+  {
+   "action": {
+    "name": "Run Command",
+    "uuid": "com.amansprojects.starterpack.runcommand",
+    "plugin": "com.amansprojects.starterpack.sdPlugin",
+    "controllers": [
+     "Keypad",
+     "Encoder"
+    ],
+    "states": [
+     {
+      "image": "actionDefaultImage"
+     }
+    ]
+   },
+   "context": "Keypad.8.0",
+   "states": [
+    {
+     "image": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNDQiIGhlaWdodD0iMTQ0IiB2aWV3Qm94PSIwIDAgMTQ0IDE0NCI+PHBhdGggZD0iTTMwIDQwaDE2bDIyLTE4djYwTDQ2IDY0SDMweiIgZmlsbD0iI2ZmZiIvPjxwYXRoIGQ9Ik04NCAzOGwyNiAyOE0xMTAgMzhMODQgNjYiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSI5IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L3N2Zz4=",
+     "background_colour": "#37474f",
+     "text": "Mute",
+     "show": true,
+     "colour": "#FFFFFF",
+     "size": 13,
+     "style": "Bold",
+     "alignment": "bottom"
+    }
+   ],
+   "current_state": 0,
+   "settings": {
+    "down": "touch /tmp/pebbledeck-k8"
+   },
+   "children": null
+  }
+ ],
+ "sliders": [
+  {
+   "action": {
+    "name": "Run Command",
+    "uuid": "com.amansprojects.starterpack.runcommand",
+    "plugin": "com.amansprojects.starterpack.sdPlugin",
+    "controllers": [
+     "Keypad",
+     "Encoder"
+    ],
+    "states": [
+     {
+      "image": "actionDefaultImage"
+     }
+    ]
+   },
+   "context": "Encoder.0.0",
+   "states": [
+    {
+     "image": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNDQiIGhlaWdodD0iMTQ0IiB2aWV3Qm94PSIwIDAgMTQ0IDE0NCI+PC9zdmc+",
+     "background_colour": "#000000",
+     "text": "Back",
+     "show": true,
+     "colour": "#FFFFFF",
+     "size": 16,
+     "style": "Bold",
+     "alignment": "middle"
+    }
+   ],
+   "current_state": 0,
+   "settings": {
+    "down": "touch /tmp/pebbledeck-dial"
+   },
+   "children": null
+  }
+ ],
+ "infobars": []
+}
