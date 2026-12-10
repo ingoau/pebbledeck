@@ -106,7 +106,9 @@ DeckClient.prototype.sendDial = function (down) {
 /** The watch reported what images it can show. */
 DeckClient.prototype.setCaps = function (caps) {
   this.caps = caps;
-  if (this.isConnected()) this._send({ t: 'caps', side: caps.side, fmt: caps.format });
+  // Once the hello is out (it may have gone without caps), the plugin
+  // takes caps even before it has answered.
+  if (this.ws && this.helloSent) this._send({ t: 'caps', side: caps.side, fmt: caps.format });
 };
 
 DeckClient.prototype._status = function (status, text) {
@@ -137,6 +139,7 @@ DeckClient.prototype._connect = function () {
   }
   this.ws = ws;
   this.welcomed = false;
+  this.helloSent = false;
   this.pending = {};
   this.held = {};
   // A connect to an unreachable address can hang for minutes; give up sooner.
@@ -164,6 +167,7 @@ DeckClient.prototype._connect = function () {
       hello.fmt = self.caps.format;
     }
     self._send(hello);
+    self.helloSent = true;
     self.pingTimer = setInterval(function () { self._tick(); }, PING_INTERVAL_MS);
   };
   ws.onmessage = function (event) {
@@ -203,6 +207,7 @@ DeckClient.prototype._teardown = function () {
   var ws = this.ws;
   this.ws = null;
   this.welcomed = false;
+  this.helloSent = false;
   this.pending = {};
   this.held = {};
   if (ws) {

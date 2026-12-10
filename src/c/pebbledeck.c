@@ -24,7 +24,10 @@
 
 #define OUTBOX_QUEUE 16
 #define QUEUE_RESERVED 4        /* slots kept free for key releases */
-#define RELEASE_RETRIES 5
+#define RELEASE_RETRIES 5       /* quick retries for essential events */
+#define ESSENTIAL_RETRIES 40    /* ...and slower ones while the phone is there */
+#define ESSENTIAL_RETRY_MAX_MS 2000
+#define SYNC_RETRY_MS 5000      /* ask the phone to resync again if it stays quiet */
 #define HEADER_H 18
 #define FLASH_MS 160
 #define TILE_GAP 2
@@ -73,9 +76,14 @@ typedef struct {
 #define EVENT_DIAL (-1)
 #define EVENT_READY (-2)
 
+/* READY values: the watch (re)started or got the phone back and needs
+ * everything resent, or it is only answering the phone's question. */
+#define READY_RESYNC 1
+#define READY_REPLY 2
+
 typedef struct {
   int8_t button;          /* slot index, EVENT_DIAL or EVENT_READY */
-  int8_t value;           /* PRESS_* */
+  int8_t value;           /* PRESS_*, or READY_* for EVENT_READY */
   uint8_t tries;          /* failed send attempts so far */
 } OutEvent;
 
@@ -104,6 +112,9 @@ static OutEvent s_queue[OUTBOX_QUEUE];
 static int s_queue_head;
 static int s_queue_len;
 static bool s_sending;
+/* Asked the phone to resync and no status has come back yet. */
+static bool s_awaiting_sync;
+static AppTimer *s_sync_timer;
 
 static void prv_redraw(void) {
   /* Timers and callbacks can still fire while the app is shutting down. */
@@ -173,7 +184,7 @@ static void prv_send_next(void) {
     dict_write_int8(iter, MESSAGE_KEY_DIAL, ev.value);
   } else if (ev.button == EVENT_READY) {
     /* Also tells the phone what button images this watch can show. */
-    dict_write_int8(iter, MESSAGE_KEY_READY, 1);
+    dict_write_int8(iter, MESSAGE_KEY_READY, ev.value);
     dict_write_int16(iter, MESSAGE_KEY_IMG_SIZE, s_img_side);
     dict_write_int8(iter, MESSAGE_KEY_IMG_FORMAT, IMG_FORMAT);
   } else {
@@ -187,18 +198,20 @@ static void prv_send_next(void) {
   }
 }
 
-static void prv_enqueue(int8_t button, int8_t value) {
+/* Returns false if the queue was full and the event was dropped. */
+static bool prv_enqueue(int8_t button, int8_t value) {
   OutEvent ev = { .button = button, .value = value, .tries = 0 };
   /* Keep room for releases so a held key can always be let go. */
   int limit = prv_is_essential(&ev) ? OUTBOX_QUEUE : OUTBOX_QUEUE - QUEUE_RESERVED;
   if (s_queue_len >= limit) {
     APP_LOG(APP_LOG_LEVEL_WARNING, "outbox queue full, dropping event");
-    return;
+    return false;
   }
   int idx = (s_queue_head + s_queue_len) % OUTBOX_QUEUE;
   s_queue[idx] = ev;
   s_queue_len++;
   prv_send_next();
+  return true;
 }
 
 static void prv_dequeue(void) {
@@ -218,13 +231,18 @@ static void prv_outbox_failed(DictionaryIterator *iter, AppMessageResult reason,
   APP_LOG(APP_LOG_LEVEL_WARNING, "outbox failed: %d", (int)reason);
   s_sending = false;
   OutEvent *ev = &s_queue[s_queue_head];
-  if (s_queue_len > 0 && prv_is_essential(ev) && ev->tries < RELEASE_RETRIES) {
+  /* Releases and resync requests keep trying while the phone is there (a
+   * lost release leaves the key held in OpenDeck); after a disconnect the
+   * resync on reconnect releases everything anyway. */
+  if (s_queue_len > 0 && prv_is_essential(ev) &&
+      (ev->tries < RELEASE_RETRIES ||
+       (ev->tries < ESSENTIAL_RETRIES && connection_service_peek_pebble_app_connection()))) {
     ev->tries++;
-    prv_schedule_retry(150 * ev->tries);
+    uint32_t delay = 150 * ev->tries;
+    prv_schedule_retry(delay < ESSENTIAL_RETRY_MAX_MS ? delay : ESSENTIAL_RETRY_MAX_MS);
     return;
   }
-  /* Drop anything else: replaying a stale press later would be surprising.
-   * (If a release is lost anyway, the phone releases held keys on resync.) */
+  /* Drop anything else: replaying a stale press later would be surprising. */
   bool silent = s_queue_len > 0 && prv_is_essential(ev);
   prv_dequeue();
   if (!silent) {
@@ -244,6 +262,15 @@ static void prv_toast_done(void *data) {
   s_toast[0] = '\0';
   prv_redraw();
 }
+
+#ifdef HAS_TOUCH
+static void prv_toast_dismiss(void) {
+  if (s_toast_timer) {
+    app_timer_cancel(s_toast_timer);
+  }
+  prv_toast_done(NULL);
+}
+#endif
 
 static void prv_free_image(Slot *s) {
   if (s->img) {
@@ -274,25 +301,36 @@ static void prv_set_image(Slot *s, const uint8_t *data, uint16_t len) {
   }
 }
 
+/* A tuple that is a 32-bit int (as PebbleKit JS sends numbers), or NULL. */
+static Tuple *prv_find_int(DictionaryIterator *iter, uint32_t key) {
+  Tuple *t = dict_find(iter, key);
+  return (t && (t->type == TUPLE_INT || t->type == TUPLE_UINT) && t->length == 4) ? t : NULL;
+}
+
+static Tuple *prv_find_string(DictionaryIterator *iter, uint32_t key) {
+  Tuple *t = dict_find(iter, key);
+  return (t && t->type == TUPLE_CSTRING && t->length > 0) ? t : NULL;
+}
+
 static void prv_inbox_received(DictionaryIterator *iter, void *context) {
   Tuple *t;
 
-  if ((t = dict_find(iter, MESSAGE_KEY_CLEAR))) {
+  if ((t = prv_find_int(iter, MESSAGE_KEY_CLEAR))) {
     for (int i = 0; i < NUM_SLOTS; i++) {
       prv_free_image(&s_slots[i]);
       s_slots[i].bg = 0;
     }
   }
 
-  if ((t = dict_find(iter, MESSAGE_KEY_SLOT))) {
+  if ((t = prv_find_int(iter, MESSAGE_KEY_SLOT))) {
     int slot = t->value->int32;
-    Tuple *bg = dict_find(iter, MESSAGE_KEY_BG_COLOR);
+    Tuple *bg = prv_find_int(iter, MESSAGE_KEY_BG_COLOR);
     if (slot >= 0 && slot < NUM_SLOTS && bg) {
       s_slots[slot].bg = (uint32_t)bg->value->int32 & 0xFFFFFF;
     }
   }
 
-  if ((t = dict_find(iter, MESSAGE_KEY_IMG_SLOT))) {
+  if ((t = prv_find_int(iter, MESSAGE_KEY_IMG_SLOT))) {
     int slot = t->value->int32;
     if (slot >= 0 && slot < NUM_SLOTS) {
       Tuple *d = dict_find(iter, MESSAGE_KEY_IMG_DATA);
@@ -300,16 +338,17 @@ static void prv_inbox_received(DictionaryIterator *iter, void *context) {
     }
   }
 
-  if ((t = dict_find(iter, MESSAGE_KEY_STATUS))) {
+  if ((t = prv_find_int(iter, MESSAGE_KEY_STATUS))) {
     s_status = (ConnStatus)t->value->int32;
+    s_awaiting_sync = false;
   }
 
-  if ((t = dict_find(iter, MESSAGE_KEY_STATUS_TEXT))) {
+  if ((t = prv_find_string(iter, MESSAGE_KEY_STATUS_TEXT))) {
     strncpy(s_status_text, t->value->cstring, sizeof(s_status_text) - 1);
     s_status_text[sizeof(s_status_text) - 1] = '\0';
   }
 
-  if ((t = dict_find(iter, MESSAGE_KEY_TOAST))) {
+  if ((t = prv_find_string(iter, MESSAGE_KEY_TOAST))) {
     strncpy(s_toast, t->value->cstring, sizeof(s_toast) - 1);
     s_toast[sizeof(s_toast) - 1] = '\0';
     if (s_toast_timer) {
@@ -319,17 +358,17 @@ static void prv_inbox_received(DictionaryIterator *iter, void *context) {
     }
   }
 
-  if ((t = dict_find(iter, MESSAGE_KEY_TOUCH_MODE))) {
+  if ((t = prv_find_int(iter, MESSAGE_KEY_TOUCH_MODE))) {
     prv_set_touch_mode((TouchMode)t->value->int32);
   }
 
-  if ((t = dict_find(iter, MESSAGE_KEY_VIBE))) {
+  if ((t = prv_find_int(iter, MESSAGE_KEY_VIBE))) {
     prv_vibe((VibeKind)t->value->int32);
   }
 
   /* The phone has just started: tell it what this watch can show. */
-  if ((t = dict_find(iter, MESSAGE_KEY_READY))) {
-    prv_enqueue(EVENT_READY, 1);
+  if ((t = prv_find_int(iter, MESSAGE_KEY_READY))) {
+    prv_enqueue(EVENT_READY, READY_REPLY);
   }
 
   prv_redraw();
@@ -365,7 +404,10 @@ static void prv_click_slot(int slot) {
   if (!prv_check_connected()) {
     return;
   }
-  prv_enqueue(slot, PRESS_CLICK);
+  if (!prv_enqueue(slot, PRESS_CLICK)) {
+    prv_vibe(VIBE_ERROR);
+    return;
+  }
   s_slots[slot].local_pressed = true;
   if (s_flash_timers[slot]) {
     app_timer_reschedule(s_flash_timers[slot], FLASH_MS);
@@ -384,7 +426,10 @@ static bool prv_hold_slot(int slot) {
     app_timer_cancel(s_flash_timers[slot]);
     s_flash_timers[slot] = NULL;
   }
-  prv_enqueue(slot, PRESS_DOWN);
+  if (!prv_enqueue(slot, PRESS_DOWN)) {
+    prv_vibe(VIBE_ERROR);
+    return false;
+  }
   s_slots[slot].local_pressed = true;
   prv_redraw();
   return true;
@@ -431,7 +476,13 @@ static void prv_back_click(ClickRecognizerRef rec, void *context) {
   if (!prv_check_connected()) {
     return;
   }
-  prv_enqueue(EVENT_DIAL, PRESS_CLICK);
+  if (!prv_enqueue(EVENT_DIAL, PRESS_CLICK)) {
+    prv_vibe(VIBE_ERROR);
+  }
+}
+
+static void prv_back_double(ClickRecognizerRef rec, void *context) {
+  /* Only here so a single Back click waits for release (see below). */
 }
 
 static void prv_click_config(void *context) {
@@ -441,8 +492,12 @@ static void prv_click_config(void *context) {
     window_long_click_subscribe(ids[i], 0, prv_hold_down, prv_hold_up);
   }
   /* Holding Back always quits the app (system behaviour), so only the
-   * short press is ours: it presses the dial. */
+   * short press is ours: it presses the dial. A single click with nothing
+   * else subscribed fires as soon as the button goes down, which would
+   * press the dial on the way out too; subscribing a double click makes it
+   * wait for the release. A double click is just two dial presses. */
   window_single_click_subscribe(BUTTON_ID_BACK, prv_back_click);
+  window_multi_click_subscribe(BUTTON_ID_BACK, 2, 2, 0, false, prv_back_double);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -505,6 +560,21 @@ static int prv_slot_at(int16_t x, int16_t y) {
 static void prv_touch_handler(const TouchEvent *event, void *context) {
   switch (event->type) {
     case TouchEvent_Touchdown: {
+      /* A missed liftoff must not leave the last key held. */
+      if (s_touch_slot >= 0 && s_touch_held) {
+        prv_release_slot(s_touch_slot);
+      }
+      s_touch_slot = -1;
+      s_touch_held = false;
+      /* Contact while the watch was idle (a sleeve, say) presses nothing. */
+      if (event->non_navigational) {
+        break;
+      }
+      /* A tap on a message just dismisses it. */
+      if (s_toast[0]) {
+        prv_toast_dismiss();
+        break;
+      }
       int slot = prv_slot_at(event->x, event->y);
       if (slot >= 0 && prv_touchable(slot)) {
         s_touch_slot = slot;
@@ -545,8 +615,10 @@ static void prv_set_touch_mode(TouchMode mode) {
   if (mode > TOUCH_ALL) {
     mode = TOUCH_LEFT;
   }
+  if (mode != s_touch_mode || !persist_exists(PERSIST_TOUCH_MODE)) {
+    persist_write_int(PERSIST_TOUCH_MODE, mode);
+  }
   s_touch_mode = mode;
-  persist_write_int(PERSIST_TOUCH_MODE, mode);
 #ifdef HAS_TOUCH
   prv_update_touch_subscription();
 #endif
@@ -807,13 +879,45 @@ static void prv_will_focus(bool in_focus) {
   }
 }
 
+static bool prv_ready_queued(void) {
+  for (int i = 0; i < s_queue_len; i++) {
+    if (s_queue[(s_queue_head + i) % OUTBOX_QUEUE].button == EVENT_READY) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/* Ask the phone to resend everything, and keep asking until it answers
+ * (a request it acknowledged can still be lost if its JS wasn't running). */
+static void prv_sync_check(void *data) {
+  s_sync_timer = NULL;
+  if (!s_awaiting_sync || !connection_service_peek_pebble_app_connection()) {
+    return;
+  }
+  if (!prv_ready_queued()) {
+    prv_enqueue(EVENT_READY, READY_RESYNC);
+  }
+  s_sync_timer = app_timer_register(SYNC_RETRY_MS, prv_sync_check, NULL);
+}
+
+static void prv_request_sync(void) {
+  s_awaiting_sync = true;
+  if (s_sync_timer) {
+    app_timer_cancel(s_sync_timer);
+    s_sync_timer = NULL;
+  }
+  prv_enqueue(EVENT_READY, READY_RESYNC);
+  s_sync_timer = app_timer_register(SYNC_RETRY_MS, prv_sync_check, NULL);
+}
+
 static void prv_phone_connection(bool connected) {
   if (connected) {
     /* Ask the phone to resend its status and keys (and release anything
      * still held). Until it answers, show it as reconnecting. */
     s_status = STATUS_CONNECTING;
     strncpy(s_status_text, "Phone reconnected, syncing...", sizeof(s_status_text) - 1);
-    prv_enqueue(EVENT_READY, 1);
+    prv_request_sync();
   } else {
     prv_release_all();
     s_status = STATUS_ERROR;
@@ -880,7 +984,7 @@ static void prv_init(void) {
   } else {
     /* Tell the phone what this watch can show (it also asks, in case this
      * goes out before its JS is running). */
-    prv_enqueue(EVENT_READY, 1);
+    prv_request_sync();
   }
 }
 

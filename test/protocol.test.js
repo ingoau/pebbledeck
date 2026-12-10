@@ -11,6 +11,9 @@ test('buildUrl accepts hosts, host:port, IPv6 and full URLs', function () {
   assert.equal(protocol.buildUrl('[::1]:99', 16630), 'ws://[::1]:99/ws');
   assert.equal(protocol.buildUrl('ws://a:1', 16630), 'ws://a:1/ws');
   assert.equal(protocol.buildUrl('wss://a:1/custom', 16630), 'wss://a:1/custom');
+  assert.equal(protocol.buildUrl('ws://a:1/', 16630), 'ws://a:1/ws');
+  assert.equal(protocol.buildUrl('https://deck.example', 443), 'wss://deck.example:443/ws');
+  assert.equal(protocol.buildUrl('https://deck.example:8443/x', 16630), 'wss://deck.example:8443/ws');
   assert.equal(protocol.buildUrl('', 16630), null);
 });
 

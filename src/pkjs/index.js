@@ -66,15 +66,29 @@ function pumpOutbox() {
   transmit();
 }
 
+/* Some phone apps lose AppMessage callbacks; count that as a failure. */
+var SEND_TIMEOUT_MS = 10000;
+
 function transmit() {
   var queue = sending;
   var item = inFlight;
-  Pebble.sendAppMessage(item.dict, function () {
+  var settled = false;
+  var timer = null;
+  function once(fn) {
+    return function () {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      fn();
+    };
+  }
+  var ok = once(function () {
     queue.shift();
     inFlight = null;
     sending = null;
     pumpOutbox();
-  }, function () {
+  });
+  var failed = once(function () {
     item.tries++;
     if (item.tries < 3) {
       setTimeout(transmit, 150 * item.tries);
@@ -83,13 +97,46 @@ function transmit() {
     log('dropping message to watch after 3 tries');
     queue.shift();
     inFlight = null;
-    if (item.dict.IMG_SLOT !== undefined) forgetImage(item);
+    forgetDropped(item);
     // Pause before the next message; nothing is in flight meanwhile.
     setTimeout(function () {
       sending = null;
       pumpOutbox();
     }, 150 * item.tries);
   });
+  timer = setTimeout(function () {
+    log('no answer from the watch');
+    failed();
+  }, SEND_TIMEOUT_MS);
+  try {
+    Pebble.sendAppMessage(item.dict, ok, failed);
+  } catch (e) {
+    log('sendAppMessage failed: ' + e);
+    failed();
+  }
+}
+
+/* A message never reached the watch: forget that the watch has what it
+ * carried, so the next update sends it again. */
+function forgetDropped(item) {
+  var dict = item.dict;
+  if (dict.IMG_SLOT !== undefined) forgetImage(item);
+  var slot = slotCache[dict.SLOT];
+  if (slot && slot.BG_COLOR === dict.BG_COLOR) delete slotCache[dict.SLOT];
+  if (dict.CLEAR !== undefined) {
+    // The watch may still show anything: treat every key as unknown.
+    slotCache = {};
+    for (var i = 0; i < protocol.KEY_COUNT; i++) {
+      if (!queuedImage(i)) imageCache[i] = { key: '\u0000' };
+    }
+  }
+}
+
+function queuedImage(slot) {
+  for (var i = 0; i < imageQueue.length; i++) {
+    if (imageQueue[i].mergeKey === 'img' + slot) return true;
+  }
+  return false;
 }
 
 /* Forget images not sent yet (the one in flight still goes). */
@@ -100,9 +147,7 @@ function dropQueuedImages() {
 /* An image message never arrived: unless a newer one for that key is still
  * queued, mark the key's image unknown so the next tile resends it. */
 function forgetImage(item) {
-  for (var i = 0; i < imageQueue.length; i++) {
-    if (imageQueue[i].mergeKey === item.mergeKey) return;
-  }
+  if (queuedImage(item.dict.IMG_SLOT)) return;
   imageCache[item.dict.IMG_SLOT] = { key: '\u0000' };
 }
 
@@ -128,10 +173,6 @@ function clearImages() {
 function vibe(kind) {
   if (kind !== protocol.Vibe.ERROR && !settings.vibrate) return;
   sendToWatch({ VIBE: kind });
-}
-
-function toast(text) {
-  sendToWatch({ TOAST: protocol.truncateUtf8(text, 95) }, 'toast');
 }
 
 function sendStatus(status, text) {
@@ -226,8 +267,10 @@ function onWatchMessage(payload) {
   if (!settings) return;
 
   if (payload.READY !== undefined) {
-    // Sent when the watch starts (we asked) or regains the phone. Either
-    // way it has let go of any keys it was holding.
+    // Sent when the watch starts or regains the phone (it may have missed
+    // updates: resend everything), or in answer to our READY (it has what
+    // we sent). Either way it has let go of any keys it was holding.
+    var resync = payload.READY !== protocol.Ready.REPLY;
     if (client && client.isConnected()) client.releaseAll();
     var side = payload.IMG_SIZE | 0;
     var caps = side > 0 ? { side: side, format: payload.IMG_FORMAT | 0 } : null;
@@ -238,7 +281,7 @@ function onWatchMessage(payload) {
       clearImages();
       if (client) client.setCaps(caps);
     }
-    if (Object.keys(slotCache).length || Object.keys(imageCache).length) {
+    if (resync && (Object.keys(slotCache).length || Object.keys(imageCache).length)) {
       resendState();
     } else if (lastStatus) {
       sendStatus(lastStatus[0], lastStatus[1]);

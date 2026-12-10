@@ -253,3 +253,61 @@ test('saving new settings reconnects; saving the same ones does not', function (
   FakeSocket.last.onopen();
   assert.equal(FakeSocket.last.sent[0].token, 'ZZZZ-ZZZZ-ZZZZ-ZZZZ');
 });
+
+test('the watch answering our READY does not trigger a full resend', function (t) {
+  var c = connected(t);
+  c.ws.recv(tile(0, IMAGE));
+  c.watch.ackUntil();
+  var before = c.watch.sent.length;
+  c.listeners.appmessage({ payload: { READY: 2, IMG_SIZE: 4, IMG_FORMAT: 8 } });
+  c.watch.ackUntil();
+  var sent = c.watch.sent.slice(before).map(function (m) { return m.dict; });
+  assert.ok(!sent.some(function (d) { return d.CLEAR || d.IMG_SLOT !== undefined; }));
+});
+
+test('a colour update or CLEAR that never arrives is sent again', function (t) {
+  var c = connected(t);
+  c.ws.recv(tile(2, null, 0x0000ff));
+  var m = c.watch.ackUntil(function (d) { return d.SLOT === 2; });
+  for (var i = 0; i < 3; i++) {
+    c.watch.fail(m);
+    c.tick(1000);
+    m = c.watch.last();
+  }
+  c.watch.ackUntil();
+  c.ws.recv(tile(2, null, 0x0000ff));
+  assert.ok(c.watch.ackUntil(function (d) { return d.SLOT === 2; }), 'colour resent');
+  c.watch.ackUntil();
+
+  // A lost CLEAR (on resync) leaves every key unknown, so images go again.
+  c.ws.recv(tile(0, IMAGE));
+  c.watch.ackUntil();
+  c.listeners.appmessage({ payload: { READY: 1, IMG_SIZE: 4, IMG_FORMAT: 8 } });
+  m = c.watch.ackUntil(function (d) { return d.CLEAR; });
+  for (var j = 0; j < 3; j++) {
+    c.watch.fail(m);
+    c.tick(1000);
+    m = c.watch.last();
+  }
+  var afterDrop = c.watch.sent.length;
+  c.ws.recv(tile(1, IMAGE2));
+  c.watch.ackUntil();
+  c.ws.recv(tile(0, IMAGE));
+  c.ws.recv(tile(1, IMAGE2));
+  c.watch.ackUntil();
+  var images = c.watch.sent.slice(afterDrop).map(function (x) { return x.dict.IMG_SLOT; });
+  assert.ok(images.indexOf(0) !== -1, 'image 0 sent again');
+  assert.equal(images.filter(function (k) { return k === 1; }).length, 1, 'image 1 sent once');
+});
+
+test('a send the phone app never answers times out instead of stalling', function (t) {
+  var c = connected(t);
+  c.ws.recv(tile(3, null, 0x00ff00));
+  var stuck = c.watch.last();
+  assert.equal(stuck.dict.SLOT, 3);
+  c.tick(10000);
+  c.tick(200);
+  assert.notEqual(c.watch.last(), stuck, 'tried again');
+  stuck.ok();   // a late callback is ignored
+  c.watch.ackUntil();
+});

@@ -65,6 +65,21 @@ test('hello leaves out caps the watch has not reported yet', function (t) {
   assert.deepEqual(c.ws.sent[1], { t: 'caps', side: 30, fmt: 1 });
 });
 
+test('caps reported between the hello and the welcome still reach the plugin', function (t) {
+  var c = setup(t, { caps: null });
+  c.client.setCaps({ side: 30, format: 1 });
+  assert.equal(c.ws.sent.length, 0, 'nothing before the socket opens');
+  c.ws.onopen();
+  assert.equal(c.ws.sent[0].side, 30, 'went with the hello');
+});
+
+test('caps reported after the hello but before the welcome are sent', function (t) {
+  var c = setup(t, { caps: null });
+  c.ws.onopen();
+  c.client.setCaps({ side: 30, format: 1 });
+  assert.deepEqual(c.ws.sent[1], { t: 'caps', side: 30, fmt: 1 });
+});
+
 test('key and dial presses carry sequence numbers and get acked', function (t) {
   var c = setup(t);
   welcome(c);

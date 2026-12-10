@@ -90,8 +90,6 @@ function parseResponse(response) {
 
 var ICON_SVG = require('./logo');
 
-var ICON_SVG = require('./logo');
-
 /** Build the data: URI for the settings page. */
 function buildPage(settings, watchHasTouch) {
   var initial = JSON.stringify({
@@ -102,7 +100,7 @@ function buildPage(settings, watchHasTouch) {
     touchMode: settings.touchMode,
     deviceId: settings.deviceId,
     hasTouch: !!watchHasTouch
-  }).replace(/</g, '\\u003c');
+  }).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 
   var html = '<!doctype html><html><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width,initial-scale=1">' +
@@ -114,7 +112,7 @@ function buildPage(settings, watchHasTouch) {
     'main{padding:8px 16px 32px;max-width:560px;margin:0 auto}' +
     'section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:4px 16px;margin:12px 0}' +
     'h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:16px 0 4px}' +
-    'label{display:block;padding:12px 0;border-bottom:1px solid var(--line)}label:last-child{border-bottom:0}' +
+    'label,.field{display:block;padding:12px 0;border-bottom:1px solid var(--line)}label:last-child,.field:last-child{border-bottom:0}' +
     '.row{display:flex;align-items:center;justify-content:space-between;gap:12px}' +
     'input[type=text],input[type=number]{width:100%;margin-top:6px;padding:10px 12px;font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:10px}' +
     '#token{font-family:ui-monospace,Menlo,monospace;letter-spacing:.04em;text-transform:uppercase}' +
@@ -141,9 +139,10 @@ function buildPage(settings, watchHasTouch) {
     '</section>' +
     '<h2>Watch</h2><section>' +
     '<label class="row"><span>Vibrate to confirm<span class="hint">Buzz when a press reaches OpenDeck.</span></span><input type="checkbox" id="vibrate"></label>' +
-    '<label>Touch<div class="seg" id="touch" role="group">' +
+    // A div, not a label: a label would pass taps on its text to "Off".
+    '<div class="field">Touch<div class="seg" id="touch" role="group">' +
     '<button type="button" data-v="off">Off</button><button type="button" data-v="left">Left column</button><button type="button" data-v="all">All keys</button></div>' +
-    '<span class="hint" id="touchhint">For watches with a touchscreen. Choose which keys you can tap.</span></label>' +
+    '<span class="hint" id="touchhint">For watches with a touchscreen. Choose which keys you can tap.</span></div>' +
     '</section>' +
     '<h2>Advanced</h2><section>' +
     '<label>Device ID<input type="text" id="deviceId" autocapitalize="off" spellcheck="false">' +
@@ -164,7 +163,9 @@ function buildPage(settings, watchHasTouch) {
     'var V={touch:S.touchMode};function seg(id){var bs=document.querySelectorAll("#"+id+" button");function paint(){[].forEach.call(bs,function(b){b.setAttribute("aria-pressed",b.getAttribute("data-v")===V[id])})}' +
     '[].forEach.call(bs,function(b){b.onclick=function(){V[id]=b.getAttribute("data-v");paint()}});paint()}seg("touch");' +
     'if(!S.hasTouch)q("touchhint").textContent="This watch has no touchscreen, so this setting has no effect on it.";' +
-    'function url(){var h=q("host").value.trim();if(!h)return null;if(/^wss?:\\/\\//i.test(h))return /^wss?:\\/\\/[^\\/]+$/i.test(h)?h+"/ws":h;h=h.replace(/^[a-z]+:\\/\\//i,"").replace(/\\/.*$/,"");if(h.indexOf(":")!==h.lastIndexOf(":")&&h[0]!=="[")h="["+h+"]";if(/:\\d+$/.test(h))return "ws://"+h+"/ws";return "ws://"+h+":"+(parseInt(q("port").value,10)||' + protocol.DEFAULT_PORT + ')+"/ws"}' +
+    // The same address rules as the app itself.
+    'var DEFAULT_PORT=' + protocol.DEFAULT_PORT + ';' + protocol.buildUrl.toString() + ';' +
+    'function url(){return buildUrl(q("host").value,q("port").value)}' +
     'q("test").onclick=function(){var r=q("result"),u=url();r.className="";if(!u){r.textContent="Enter an address first.";r.className="bad";return}' +
     'var shown=u.replace(/^wss?:\\/\\//,"").replace(/\\/ws$/,"");r.textContent="Connecting to "+shown+" ...";var done=false,ws;function end(ok,t){if(done)return;done=true;r.textContent=t;r.className=ok?"ok":"bad";try{ws.close()}catch(e){}}' +
     'try{ws=new WebSocket(u)}catch(e){end(false,"Invalid address: "+e.message);return}' +

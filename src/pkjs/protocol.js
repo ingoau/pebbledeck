@@ -28,6 +28,12 @@ var TouchMode = {
   all: 2
 };
 
+/** READY values from the watch (see pebbledeck.c). */
+var Ready = {
+  RESYNC: 1,  // started or got the phone back: resend everything
+  REPLY: 2    // answering our READY
+};
+
 var Press = {
   UP: 0,
   DOWN: 1,
@@ -96,15 +102,18 @@ function buildUrl(host, port) {
   if (!host) return null;
   if (/^wss?:\/\//i.test(host)) {
     // Full URL: add the path if it has none.
-    return /^wss?:\/\/[^/]+$/i.test(host) ? host + '/ws' : host;
+    return host.replace(/^(wss?:\/\/[^/]+)\/?$/i, '$1/ws');
   }
+  // An https:// address means a secure WebSocket; any other scheme and
+  // path is dropped.
+  var scheme = /^https:\/\//i.test(host) ? 'wss://' : 'ws://';
   host = host.replace(/^[a-z]+:\/\//i, '').replace(/\/.*$/, '');
   // Bare IPv6 address: wrap it in brackets.
   if (host.indexOf(':') !== host.lastIndexOf(':') && host[0] !== '[') {
     host = '[' + host + ']';
   }
-  if (/:\d+$/.test(host)) return 'ws://' + host + '/ws';
-  return 'ws://' + host + ':' + (parseInt(port, 10) || DEFAULT_PORT) + '/ws';
+  if (/:\d+$/.test(host)) return scheme + host + '/ws';
+  return scheme + host + ':' + (parseInt(port, 10) || DEFAULT_PORT) + '/ws';
 }
 
 /** The token as typed, tidied for display and storage (the plugin ignores
@@ -174,6 +183,7 @@ module.exports = {
   Vibe: Vibe,
   TouchMode: TouchMode,
   Press: Press,
+  Ready: Ready,
   ImageFormat: ImageFormat,
   GRID_COLUMNS: GRID_COLUMNS,
   GRID_ROWS: GRID_ROWS,
