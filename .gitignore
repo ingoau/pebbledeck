@@ -1,0 +1,8 @@
+build/
+node_modules/
+*.pbw
+.lock-waf*
+.env
+target/
+dist/
+plugin/io.github.ingoau.pebbledeck.sdPlugin/bin/
