@@ -12,9 +12,10 @@ PLUGIN=io.github.ingoau.pebbledeck.sdPlugin
 IMAGE=${ZIGBUILD_IMAGE:-ghcr.io/rust-cross/cargo-zigbuild:latest}
 TARGETS="x86_64-unknown-linux-musl aarch64-unknown-linux-musl universal2-apple-darwin x86_64-pc-windows-gnu"
 
+mkdir -p "$ROOT/plugin/target/cargo-home"
 docker run --rm --memory 6g --label owner=pebbledeck \
   -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/cargo -e CARGO_BUILD_JOBS=4 \
-  -v pebbledeck-cargo-home:/cargo \
+  -v "$ROOT/plugin/target/cargo-home":/cargo \
   -v "$ROOT":/src -w /src/plugin \
   "$IMAGE" sh -c '
     set -e
